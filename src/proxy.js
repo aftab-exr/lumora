@@ -3,7 +3,36 @@ import { NextResponse } from "next/server";
 
 const PRIVATE_ROUTES = ["/dashboard", "/journal", "/checklist", "/mood"];
 
+function hasSupabaseAuthCookie(req) {
+  return req.cookies
+    .getAll()
+    .some((c) => c.name.startsWith("sb-") && c.name.includes("-auth-token"));
+}
+
+function redirectWithCookies(url, sourceRes) {
+  const redirectRes = NextResponse.redirect(url);
+  for (const cookie of sourceRes.cookies.getAll()) {
+    redirectRes.cookies.set(cookie);
+  }
+  return redirectRes;
+}
+
 export async function proxy(req) {
+  const currentPath = req.nextUrl.pathname;
+  const requiresAuth = PRIVATE_ROUTES.some((route) =>
+    currentPath.startsWith(route)
+  );
+
+  // Fast path: no auth cookie means zero remote Supabase call
+  if (!hasSupabaseAuthCookie(req)) {
+    if (requiresAuth || currentPath === "/") {
+      const loginUrl = req.nextUrl.clone();
+      loginUrl.pathname = "/login";
+      return NextResponse.redirect(loginUrl);
+    }
+    return NextResponse.next();
+  }
+
   let res = NextResponse.next({
     request: { headers: req.headers },
   });
@@ -35,21 +64,16 @@ export async function proxy(req) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const currentPath = req.nextUrl.pathname;
-  const requiresAuth = PRIVATE_ROUTES.some((route) =>
-    currentPath.startsWith(route)
-  );
-
-  if (requiresAuth && !user) {
-    const redirectUrl = req.nextUrl.clone();
-    redirectUrl.pathname = "/login";
-    return NextResponse.redirect(redirectUrl);
+  if ((requiresAuth || currentPath === "/") && !user) {
+    const loginUrl = req.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    return redirectWithCookies(loginUrl, res);
   }
 
-  if (currentPath === "/login" && user) {
+  if ((currentPath === "/login" || currentPath === "/") && user) {
     const dashboardUrl = req.nextUrl.clone();
     dashboardUrl.pathname = "/dashboard";
-    return NextResponse.redirect(dashboardUrl);
+    return redirectWithCookies(dashboardUrl, res);
   }
 
   return res;
@@ -57,6 +81,6 @@ export async function proxy(req) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|auth/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };
